@@ -4,7 +4,7 @@ Họ tên: Chu Nguyễn Tùng Dương · MSSV: 2A202604016
 
 Máy đo: Intel Core i5-13500H, 12 lõi/16 luồng, Windows 11 Home Single Language 10.0.26100 và Python 3.13.9 AMD64 trong môi trường `.venv`.
 
-Bản ghi CP3 gồm các phần A đến C từ những lượt đo đã lưu trước lần kiểm tra toàn bộ cuối. Các phần tiếp theo giữ chỗ để hoàn thiện ở checkpoint sau.
+Bản ghi CP4 gồm các phần A đến D từ những lượt đo đã lưu trước lần kiểm tra toàn bộ cuối. Các phần tiếp theo giữ chỗ để hoàn thiện ở checkpoint sau.
 
 Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 
@@ -136,11 +136,64 @@ Nếu mỗi replica có bucket trong RAM riêng, một tenant có thể dùng nh
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1.** Đầu gối trước và sau, goodput theo offered: _(điền)_
+**D1. Đầu gối và goodput theo offered**
 
-**D2.** Kiểm Little's law: _(điền)_
+Nguồn starter: `results/before/ramp.csv` và `results/before/ramp_meta.json`.
 
-**D3.** Số replica cho 60 req/s và giả định: _(điền)_
+| Offered (request/s) | Goodput (request/s) | Good rate | TTFT p95 (ms) |
+|---:|---:|---:|---:|
+| 4 | 3,50 | 100% | 165,5 |
+| 8 | 6,33 | 100% | 174,9 |
+| 12 | 11,83 | 100% | 400,7 |
+| 16 | 16,00 | 91,43% | 834,0 |
+| 20 | 7,00 | 36,21% | 1.622,6 |
+| 24 | 6,83 | 28,28% | 3.229,2 |
+| 28 | 3,50 | 11,86% | 5.178,8 |
+
+Bậc 16 request/s là bậc đầu `good_rate` dưới 0,99, đồng thời p95 đã vượt 800 ms. Sau đó goodput giảm mạnh dù offered tăng; vùng chuyển tiếp quan sát được nằm giữa bậc 12 và 16 request/s. `max_goodput_rps = 16.0` không có nghĩa bậc đó đạt SLO. Mỗi bậc chỉ được chạy trong thời gian ngắn và tải đến ngẫu nhiên, nên không coi các mức này là capacity production đã xác nhận.
+
+Kết quả sau cải tiến, nguồn `results/shed-1/ramp.csv`:
+
+| Offered (request/s) | Goodput (request/s) | Success/good rate | TTFT p95 (ms) |
+|---:|---:|---:|---:|
+| 4 | 3,50 | 100% | 167,7 |
+| 8 | 6,33 | 100% | 175,1 |
+| 12 | 11,83 | 100% | 384,8 |
+| 16 | 16,50 | 94,29% | 428,3 |
+| 20 | 16,17 | 83,62% | 491,0 |
+| 24 | 16,50 | 68,28% | 490,7 |
+| 28 | 16,67 | 56,50% | 489,1 |
+
+Ở bậc 28, tỷ lệ `goodput / max_goodput = 16,67 / 16,67 = 100%`, đạt tiêu chí ít nhất 80%. So với starter ở cùng bậc, goodput tăng từ 3,50 lên 16,67 và p95 giảm từ 5.178,8 xuống 489,1 ms. Đây là kết quả của toàn bộ policy đã cải tiến, không tách riêng đóng góp của từng hook.
+
+`first_step_below_slo_rps` vẫn bằng 16 (`results/shed-1/ramp_meta.json`) vì good rate ở bậc đó là 0,9429, dưới 0,99, dù p95 chỉ 428,3 ms. Từ chối tải vượt khả năng giúp giữ độ trễ của request thành công và goodput, nhưng success/good rate trên toàn bộ offered vẫn giảm. Không kết luận toàn bộ SLO đạt ở bậc 28 chỉ vì tiêu chí goodput của phần D đạt.
+
+**Giới hạn của phép so sánh.** `results/bucket-1/ramp_meta.json` và `results/shed-1/ramp_meta.json` cùng ghi policy hash `a9bb08338ecb99ff4f0de2964df1df46551c0befb52b10781ddcf0dcf19130c0`, trong khi `bucket-1/fairness.json` có hash khác. Harness lấy hash khi kết thúc và nạp policy ở từng bậc; tên thư mục chưa đủ xác nhận lượt ramp đầu giữ bản bucket-only suốt quá trình. Vì vậy không dùng chênh lệch hai ramp gần nhất để khẳng định riêng tác dụng shedding. Mốc so trước/sau chính là starter trong `results/before/` với policy hiện tại trong `results/shed-1/`.
+
+**D2. Kiểm Little's law**
+
+Little's law là `L = λ × W`. Để ước lượng công suất của provider, dùng thời gian một decode slot bị chiếm, gồm cả chờ token đầu và sinh hết phản hồi.
+
+Theo cấu hình mô phỏng `main-large` trong `vlab/provider.py`, có 6 slot, TTFT cơ sở 0,120 giây và khoảng cách token cơ sở 0,008 giây. Log baseline ghi 32 output token/request (`results/baseline.requests.jsonl`), nên ước lượng lý thuyết là:
+
+```text
+W danh định = 0,120 + (32 − 1) × 0,008 = 0,368 giây
+Capacity danh định ≈ 6 / 0,368 ≈ 16,30 request/s
+```
+
+Tính từ log baseline hiện tại, `total_ms` trung bình là 403,234 ms. Nếu dùng làm đại lượng gần đúng cho thời gian phục vụ, capacity tương ứng khoảng `6 / 0,403234 = 14,88 request/s`. Tuy nhiên `total_ms` còn gồm thời gian hàng đợi, HTTP và xử lý gateway; đây không phải phép đo trực tiếp thời gian chiếm slot. Hai ước lượng nằm gần vùng ramp bắt đầu suy giảm, nhưng chưa đủ để xác nhận chính xác capacity đạt SLO.
+
+**D3. Ước lượng replica cho 60 request/s**
+
+Trong các bậc starter đã đo, bậc offered 12 request/s đạt success 100%, good rate 100% và p95 400,7 ms; goodput quan sát là 11,83 request/s (`results/before/ramp.csv`). Nếu lấy mức goodput này làm cơ sở thận trọng thì số provider replica sơ bộ là `ceil(60 / 11,83) = 6`.
+
+Ước lượng giả định các provider có tài nguyên độc lập, chia tải đều, phân phối request tương tự bài đo và gateway không trở thành nút thắt. Đây chưa phải bằng chứng hệ thống 6 replica giữ được SLO ở 60 request/s. Cần đo lâu hơn, xác định phần công suất dự phòng và đánh giá trường hợp mất replica. Số replica gateway cần benchmark riêng; không suy ra từ số slot provider.
+
+Với policy sau cải tiến, bậc 12 vẫn có success/good rate 100% và goodput 11,83, p95 giảm còn 384,8 ms (`results/shed-1/ramp.csv`). Theo cách ước lượng thận trọng ở trên, số provider sơ bộ vẫn là 6. Peak 16,67 ở offered 28 không được dùng làm capacity đạt SLO vì success tại đó chỉ 56,5%. Mỗi bậc chỉ phát tải sáu giây và harness tính completion trên khoảng phát tải đó, nên peak ngắn hạn không thay thế benchmark tải ổn định.
+
+Phương án ước lượng ban đầu là 6 cặp gateway/provider độc lập, tương ứng 6 gateway và 6 provider. Nếu cân bằng đều, mỗi cặp nhận khoảng 10 request/giây, thấp hơn goodput 11,83 đã quan sát ở bậc đạt SLO; nếu ba tenant chia tải đều thì mỗi tenant gửi khoảng 3,33 request/giây/cặp, dưới rate 6 của bucket cục bộ. Đây là phép tính theo giả định, chưa phải kết quả thử hệ thống đa replica hay số gateway tối thiểu.
+
+Nếu chỉ tăng provider nhưng giữ một gateway với bucket hiện tại, ba tenant có tổng hạn mức dài hạn 18 request/giây tại gateway. Vì vậy cần xác định quota tổng và cách phân phối quota khi scale; dùng bucket cục bộ ở nhiều replica sẽ thay đổi hạn mức tổng như đã nêu ở C3. Trước khi triển khai thực tế cần kiểm tra tài nguyên độc lập, phân phối tải, độ dài phản hồi, quota provider và trường hợp mất một replica; số 6 ở đây chưa bảo đảm yêu cầu chịu mất replica.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
@@ -152,6 +205,6 @@ Nếu mỗi replica có bucket trong RAM riêng, một tenant có thể dùng nh
 
 ## Ghi chú dùng AI
 
-OpenAI Codex hỗ trợ cài đặt môi trường, giải thích SLI/SLO và biên soạn bản nháp phần A, gợi ý code retry/backoff, circuit breaker và hướng dẫn bật fallback, gợi ý token bucket, shedding và phân tích fairness. Các số đo được đối chiếu với tệp kết quả của harness. Baseline và các lượt thử từng bước do người học trực tiếp chạy, còn bộ `results/before/` do Codex chạy khi chuẩn bị môi trường.
+OpenAI Codex hỗ trợ cài đặt môi trường, giải thích SLI/SLO và biên soạn bản nháp phần A, gợi ý code retry/backoff, circuit breaker và hướng dẫn bật fallback, gợi ý token bucket, shedding và phân tích fairness, phân tích capacity, goodput và các giả định về replica. Các số đo được đối chiếu với tệp kết quả của harness. Baseline và các lượt thử từng bước do người học trực tiếp chạy, còn bộ `results/before/` do Codex chạy khi chuẩn bị môi trường.
 
 Bản ghi này chỉ tổng hợp các phần đã nêu theo checkpoint, chưa khẳng định toàn bộ kết quả khớp policy cuối. Việc kiểm tra đồng nhất và hoàn thiện báo cáo sẽ thực hiện ở CP5.
