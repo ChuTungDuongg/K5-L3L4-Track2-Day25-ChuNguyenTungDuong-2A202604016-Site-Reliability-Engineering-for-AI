@@ -4,7 +4,7 @@ Họ tên: Chu Nguyễn Tùng Dương · MSSV: 2A202604016
 
 Máy đo: Intel Core i5-13500H, 12 lõi/16 luồng, Windows 11 Home Single Language 10.0.26100 và Python 3.13.9 AMD64 trong môi trường `.venv`.
 
-Bản ghi CP1 gồm các phần A từ những lượt đo đã lưu trước lần kiểm tra toàn bộ cuối. Các phần tiếp theo giữ chỗ để hoàn thiện ở checkpoint sau.
+Bản ghi CP2 gồm các phần A đến B từ những lượt đo đã lưu trước lần kiểm tra toàn bộ cuối. Các phần tiếp theo giữ chỗ để hoàn thiện ở checkpoint sau.
 
 Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 
@@ -40,16 +40,52 @@ Budget request lỗi = 12.960.000 × 0,01 = 129.600 request
 
 ## Phần B: Resilience dưới chaos
 
-**B1.** Bảng trước/sau theo từng hook:
+**B1. Bảng trước/sau theo từng hook**
+
+Trong bảng, success dùng đơn vị %, p95 dùng ms, amp là số lượt gọi provider trên mỗi request. Hai dòng starter dùng cùng policy, chỉ khác lượt chạy; chênh lệch số đo chưa phải tác dụng của cải tiến.
 
 | Thay đổi | errors: success / p95 / amp | outage: success / p95 / amp | ratelimit: success / p95 / amp |
 |---|---|---|---|
-| starter (`results/before/chaos.json`) | _(điền)_ | _(điền)_ | _(điền)_ |
-| _(điền)_ | _(điền)_ | _(điền)_ | _(điền)_ |
+| Starter lưu khi setup (`results/before/chaos.json`) | 76,81% / 166,3 / 1,0 | 0% / không có mẫu thành công / 1,0 | 83,95% / 173,3 / 1,0 |
+| Starter người học chạy (`results/chaos.json`, 17:54:22 UTC+7) | 76,81% / 159,5 / 1,0 | 0% / không có mẫu thành công / 1,0 | 85,19% / 196,4 / 1,0 |
+| Retry/backoff, tổng 2 lần gọi/model (`results/retry-1/chaos.json`) | 94,20% / 212,1 / 1,232 | 0% / không có mẫu thành công / 2,0 | 88,89% / 1.150,0 / 1,185 |
+| Thêm fallback-small (`results/fallback-1/chaos.json`) | 100% / 165,0 / 1,290 | 100% / 167,2 / 3,0 | 93,83% / 2.156,9 / 1,506 |
+| Thêm circuit breaker (`results/breaker-1/chaos.json`) | 100% / 174,5 / 1,290 | 100% / 109,8 / 1,203 | 86,42% / 1.151,5 / 1,222 |
+| Sau thay đổi hook: _(điền)_ | Chưa đo: _(điền)_ | Chưa đo: _(điền)_ | Chưa đo: _(điền)_ |
 
-**B2.** Status được retry và lý do: _(điền)_
+Ở lượt starter người học chạy, `errors` có 53/69 request thành công và 16 lỗi 503; `outage` có 69/69 lỗi 503; `ratelimit` có 69/81 request thành công và 12 lỗi 429. `mean_attempts = 1.0`, `amplification = 1.0`, `fallback_share = 0.0` trong cả ba kịch bản. Nguồn: `results/chaos.json`.
 
-**B3.** Đánh đổi `retry-after` với TTFT ở `ratelimit`: _(điền)_
+Ở lượt retry đầu tiên, `errors` tăng lên 65/69 request thành công, đổi lại provider calls tăng từ 69 lên 85. Với `outage`, provider calls tăng từ 69 lên 138 nhưng success vẫn bằng 0: retry đã khuếch đại tải lên model đang sập. Với `ratelimit`, success tăng lên 72/81 nhưng chỉ 66/81 request vừa thành công vừa đạt TTFT, và p95 vượt mục tiêu 800 ms. `fallback_share` vẫn bằng 0. Nguồn: `results/retry-1/chaos.json`.
+
+Sau khi bật fallback, `errors` đạt 69/69 request thành công với 89 lượt gọi provider và fallback share 7,25%. `outage` đạt 69/69 request thành công, tất cả dùng fallback, nhưng cần 207 lượt gọi provider: hai lần thử main-large rồi một lần gọi fallback cho mỗi request. `ratelimit` đạt 76/81 request thành công, chỉ 64/81 request đạt cả thành công và TTFT, với 122 lượt gọi provider. Nguồn: `results/fallback-1/chaos.json`.
+
+Sau khi thêm breaker, `errors` vẫn đạt 69/69 request thành công và 89 lượt gọi provider. Với `outage`, cả 69 request vẫn thành công qua fallback trong khi provider calls giảm từ 207 còn 83, amplification từ 3,0 còn 1,203 và p95 từ 167,2 còn 109,8 ms. Các ngưỡng success và amplification của `errors`/`outage` trong rubric đều đạt ở lượt này. Nguồn: `results/breaker-1/chaos.json`.
+
+p95 chỉ tính trên request thành công. Vì vậy p95 thấp riêng lẻ không bù được tỷ lệ lỗi cao; `null` ở outage phản ánh không có mẫu thành công, không phải latency bằng 0. Việc đạt ngưỡng trong lượt đo này cần được kiểm tra lại với policy cuối trước khi nộp.
+
+**B2. Status được retry và lý do**
+
+Starter có `is_retryable` luôn trả `False` và chỉ gọi một lần/request. Trong lượt `retry-1`, policy cho phép thử lại các status 429, 500, 502, 503, 504; tổng số lần gọi tối đa mỗi model là 2. `backoff_delay` dùng full jitter với base 0,05 giây, trần jitter 0,20 giây và cộng thời gian `retry-after` khi có. Với chỉ một lần retry, khoảng jitter trước lần đó tối đa là 0,05 giây. Đây là tham số của lượt thử đầu, chưa phải cấu hình đã tối ưu. Nguồn đối chiếu policy: metadata của `results/retry-1/chaos.json` và bản `submission/policy.py` ở lượt đo này.
+
+Hướng thiết kế cần thử nghiệm là phân biệt lỗi tạm thời với lỗi request hoặc quyền truy cập. 429 cần tôn trọng `retry-after` và phần deadline còn lại; 503/504 có thể có cơ hội phục hồi nhưng retry liên tục khi provider sập sẽ tăng tải. Lỗi 400/401/403 thường cần sửa đầu vào hoặc quyền truy cập, gửi lại nguyên request không giải quyết nguyên nhân. Retry cần đi cùng backoff, jitter và giới hạn số lần thử; outage cần xem xét breaker/fallback.
+
+Kết quả cho thấy retry giúp xử lý một phần lỗi ngẫu nhiên nhưng không khắc phục được outage; fallback phục hồi outage và breaker giảm số lần gọi vào model đang sập. Breaker dùng khóa bảo vệ trạng thái, thời gian monotonic cho cooldown, một request thăm dò ở half-open và số thế hệ để bỏ kết quả request cũ đến muộn. Gateway kiểm tra `allow()` trước vòng retry, nên một request đã được nhận vẫn có thể gọi provider thêm lần nữa khi breaker vừa mở.
+
+Bản đang thử giữ tập status retry ở trên cùng giới hạn hai lần gọi/model. Quyết định cuối sau khi đo admission control và chạy lại toàn bộ: _(điền)_.
+
+**B3. Đánh đổi `retry-after` với TTFT**
+
+Trong lượt starter mới, `ratelimit` đạt success 85,19%, p95 TTFT 196,4 ms và amp 1,0 (`results/chaos.json`). Provider có thể yêu cầu chờ ít nhất một giây; riêng thời gian chờ đó đã vượt mục tiêu TTFT 800 ms. Chờ để tăng success rate có thể làm giảm tỷ lệ request đạt latency SLO. Ngược lại, retry ngay khi chưa đủ quota có thể chỉ làm tăng amplification.
+
+Lượt `retry-1` xác nhận đánh đổi này: success tăng từ 85,19% lên 88,89%, trong khi good rate giảm từ 85,19% xuống 81,48%; p95 tăng từ 196,4 lên 1.150,0 ms và amp tăng từ 1,0 lên 1,185. Có 72 request thành công nhưng chỉ 66 request đạt TTFT. Nguồn so sánh: `results/chaos.json` và `results/retry-1/chaos.json`.
+
+Sau khi thêm fallback, success tăng tiếp lên 93,83% nhưng good rate giảm còn 79,01%; p95 là 2.156,9 ms và amp là 1,506 (`results/fallback-1/chaos.json`). Có 76 request thành công nhưng chỉ 64 request đạt TTFT. Quota ITPM của provider dùng chung theo API key giữa các model, nên fallback không tạo quota mới; đổi model sau khi retry còn có thể tiếp tục chờ quota.
+
+Ở `breaker-1`, success là 86,42%, good rate 80,25%, p95 1.151,5 ms và amp 1,222: giảm tải và độ trễ so với fallback-only, nhưng vẫn vượt TTFT 800 ms và có ít request thành công hơn. Có 70/81 request thành công, 65/81 request đạt cả thành công và TTFT, 8 phản hồi 429 và 3 phản hồi 503. Nguồn: `results/breaker-1/chaos.json`.
+
+Log `results/breaker-1/chaos-ratelimit.requests.jsonl` cho thấy ba phản hồi 503 có `reason = "breaker_open"` và `attempts = 0`: gateway từ chối khi breaker mở, không có bằng chứng model bị sập trong các request này. Gateway truyền cho breaker chỉ tín hiệu thành công/thất bại, nên 429 cũng bị tính như một lần thất bại. Đây là giới hạn cần lưu ý khi dùng breaker theo model cho sự cố quota theo key.
+
+Trần jitter không giới hạn tổng thời gian chờ khi có `retry-after`. Bước tiếp theo là đo và thêm admission control theo tenant, rồi đánh giá lại đánh đổi availability/latency. Kết quả và quyết định cuối: _(điền)_.
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
@@ -77,6 +113,6 @@ Budget request lỗi = 12.960.000 × 0,01 = 129.600 request
 
 ## Ghi chú dùng AI
 
-OpenAI Codex hỗ trợ cài đặt môi trường, giải thích SLI/SLO và biên soạn bản nháp phần A. Các số đo được đối chiếu với tệp kết quả của harness. Baseline và các lượt thử từng bước do người học trực tiếp chạy, còn bộ `results/before/` do Codex chạy khi chuẩn bị môi trường.
+OpenAI Codex hỗ trợ cài đặt môi trường, giải thích SLI/SLO và biên soạn bản nháp phần A, gợi ý code retry/backoff, circuit breaker và hướng dẫn bật fallback. Các số đo được đối chiếu với tệp kết quả của harness. Baseline và các lượt thử từng bước do người học trực tiếp chạy, còn bộ `results/before/` do Codex chạy khi chuẩn bị môi trường.
 
 Bản ghi này chỉ tổng hợp các phần đã nêu theo checkpoint, chưa khẳng định toàn bộ kết quả khớp policy cuối. Việc kiểm tra đồng nhất và hoàn thiện báo cáo sẽ thực hiện ở CP5.

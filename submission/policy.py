@@ -19,8 +19,8 @@ import time
 # --------------------------------------------------------------------------
 CONFIG = {
     "primary_model": "main-large",
-    "fallback_model": None,          # e.g. "fallback-small"; None = no fallback
-    "max_attempts": 1,               # total tries per model (1 = no retry)
+    "fallback_model": "fallback-small",          # e.g. "fallback-small"; None = no fallback
+    "max_attempts": 2,               # total tries per model (1 = no retry)
     "request_timeout_s": 10.0,       # per provider call
     "max_inflight": 1000,            # gateway concurrency cap (C)
     "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
@@ -33,39 +33,93 @@ CONFIG = {
 # --------------------------------------------------------------------------
 # B1 · Retry with backoff
 # --------------------------------------------------------------------------
-def backoff_delay(attempt: int, retry_after_s: float | None, rng: random.Random) -> float:
-    """Seconds to wait before retry number `attempt` (1 = first retry).
+def backoff_delay(
+    attempt: int,
+    retry_after_s: float | None,
+    rng: random.Random,
+) -> float:
+    # Giá trị cho lượt thử đầu, sẽ đánh giá lại bằng số đo.
+    base_s = 0.05
+    cap_s = 0.20
 
-    `retry_after_s` is the provider's `retry-after` header when it sent a 429,
-    else None. TODO: exponential backoff with full jitter, honour retry-after,
-    and cap the delay so a retry never blows the TTFT SLO on its own.
-    """
-    return 0.0
+    # Full jitter với khoảng chờ tăng theo số lần retry.
+    ceiling = min(cap_s, base_s * (2 ** max(0, attempt - 1)))
+    delay = rng.uniform(0.0, ceiling)
+
+    # Chờ tối thiểu theo yêu cầu provider, cộng jitter.
+    if retry_after_s is not None:
+        return max(0.0, retry_after_s) + delay
+
+    return delay
 
 
 def is_retryable(status: int) -> bool:
-    """Which provider statuses are worth retrying? TODO: decide and justify."""
-    return False
+    return status in {429, 500, 502, 503, 504}  
 
 
 # --------------------------------------------------------------------------
 # B2 · Circuit breaker (one instance per model)
 # --------------------------------------------------------------------------
 class CircuitBreaker:
-    """TODO: closed -> open after N consecutive failures -> half-open after
-    `reset_s` (let one probe through) -> closed on success / open on failure.
-    The starter never opens, so every request keeps hammering a dead model."""
-
     def __init__(self, failure_threshold: int, reset_s: float):
         self.failure_threshold = failure_threshold
         self.reset_s = reset_s
         self.state = "closed"
+        self._failures = 0
+        self._opened_at = 0.0
+        self._generation = 0
+        self._lock = threading.Lock()
+        self._local = threading.local()
+
+    def _open(self) -> None:
+        # Gọi khi đang giữ lock.
+        self.state = "open"
+        self._failures = 0
+        self._opened_at = time.monotonic()
+        self._generation += 1
 
     def allow(self) -> bool:
-        return True
+        with self._lock:
+            self._local.generation = None
+
+            if self.state == "open":
+                elapsed = time.monotonic() - self._opened_at
+                if elapsed < self.reset_s:
+                    return False
+
+                # Hết thời gian chờ: nhận một request thăm dò.
+                self.state = "half-open"
+                self._generation += 1
+
+            elif self.state == "half-open":
+                return False
+
+            self._local.generation = self._generation
+            return True
 
     def record(self, success: bool) -> None:
-        pass
+        with self._lock:
+            # Bỏ kết quả đến muộn của request thuộc thế hệ cũ.
+            generation = getattr(self._local, "generation", None)
+            if generation != self._generation:
+                return
+
+            if self.state == "half-open":
+                if success:
+                    self.state = "closed"
+                    self._failures = 0
+                    self._generation += 1
+                else:
+                    self._open()
+                return
+
+            if self.state == "closed":
+                if success:
+                    self._failures = 0
+                else:
+                    self._failures += 1
+                    if self._failures >= self.failure_threshold:
+                        self._open()
 
 
 # --------------------------------------------------------------------------
