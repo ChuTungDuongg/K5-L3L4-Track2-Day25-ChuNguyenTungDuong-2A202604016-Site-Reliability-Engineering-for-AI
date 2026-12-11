@@ -3,13 +3,13 @@
   "success_rate": 1.0,
   "good_rate": 1.0,
   "ttft_ms": {
-    "p50": 129.3,
-    "p95": 184.5,
-    "p99": 272.5
+    "p50": 132.8,
+    "p95": 205.4,
+    "p99": 278.3
   },
   "tpot_ms": {
-    "p50": 8.69,
-    "p95": 9.11
+    "p50": 8.9,
+    "p95": 9.53
   },
   "status_codes": {
     "200": 137
@@ -25,9 +25,9 @@
   "meta": {
     "scenario": "baseline",
     "seed": 25,
-    "policy_sha256": "06b283c44fcc37c8b2eea82a995c60927c5621be69f7696cc439d68afd68f74d",
+    "policy_sha256": "1989b00bb7d617f723104e3bb001db7b676a7e615455b29ca3c34aa20a189bac",
     "python": "3.13.9",
     "machine": "AMD64",
-    "finished_at": "2026-12-11T17:49:26+0700"
+    "finished_at": "2026-12-11T18:55:41+0700"
   }
 }

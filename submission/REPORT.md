@@ -2,209 +2,106 @@
 
 Họ tên: Chu Nguyễn Tùng Dương · MSSV: 2A202604016
 
-Máy đo: Intel Core i5-13500H, 12 lõi/16 luồng, Windows 11 Home Single Language 10.0.26100 và Python 3.13.9 AMD64 trong môi trường `.venv`.
+Máy đo dùng Intel Core i5-13500H với 12 lõi và 16 luồng, Windows 11 Home Single Language 10.0.26100 và Python 3.13.9 AMD64 trong `.venv`.
 
-Bản ghi CP4 gồm các phần A đến D từ những lượt đo đã lưu trước lần kiểm tra toàn bộ cuối. Các phần tiếp theo giữ chỗ để hoàn thiện ở checkpoint sau.
-
-Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
+Bộ kết quả cuối tại `results/` được sinh trong một lượt `lab.py all` với policy hash bắt đầu bằng `1989b00bb7d6`. Các thư mục con lưu những lần thử trước, vì vậy kết luận về cấu hình cuối chỉ dựa trên bộ kết quả gốc này.
 
 ## Phần A: SLI, SLO và baseline
 
-**A1. SLI đã chọn và lý do tách TTFT/TPOT**
+**A1.** SLI khả dụng là tỷ lệ request thành công, với SLO 99% trong 30 ngày. SLI độ trễ theo dõi tỷ lệ request có TTFT không quá 800 ms, với mục tiêu ít nhất 95%. TTFT phản ánh thời gian chờ token đầu, còn TPOT phản ánh tốc độ sinh các token tiếp theo. Tách hai chỉ số giúp phân biệt chậm khởi đầu với chậm sinh phản hồi. `good_rate` của harness đếm request vừa thành công vừa đạt ngưỡng TTFT.
 
-- SLI khả dụng là số request thành công chia tổng request. SLO là ít nhất 99% request thành công trong 30 ngày.
-- SLI độ trễ là tỷ lệ request có TTFT không vượt 800 ms; mục tiêu latency yêu cầu ít nhất 95%. Báo cáo dùng thêm p95 TTFT để quan sát phần đuôi phân phối.
-- TTFT đo thời gian từ lúc gửi request đến token đầu tiên, phản ánh thời gian người dùng phải chờ phản hồi. TPOT đo khoảng thời gian trung bình giữa các token tiếp theo, phản ánh tốc độ sinh. Gộp hai đại lượng thành một latency sẽ khó phân biệt chậm khởi đầu với chậm sinh nội dung.
-- `good_rate` của harness là tỷ lệ request vừa thành công vừa có TTFT trong ngưỡng; khác với `success_rate` chỉ xét thành công.
+**A2.** Baseline có 137/137 request thành công, good rate 100%, TTFT p95 205,4 ms và TPOT p95 9,53 ms/token. Tính lại từ `results/baseline.requests.jsonl`, các TTFT của request HTTP 200 được sắp tăng dần. Quy ước của harness lấy chỉ số `min(n - 1, int(0.95 * n))`, tức chỉ số 130 với 137 mẫu. Phần tử thứ 131 bằng 205,4 ms, khớp `results/baseline.json`. Lượt thử 15 giây xác nhận baseline đạt mục tiêu trong mẫu đo, chưa chứng minh mức khả dụng thực tế của 30 ngày.
 
-Lượt baseline có 137 request, cả 137 trả HTTP 200, `success_rate = 1.0`, `good_rate = 1.0`; TTFT p95 là 184,5 ms và TPOT p95 là 9,11 ms/token. Harness báo `meets_slo = true`. Đây là kết quả thử tải baseline 15 giây, chưa chứng minh mức khả dụng của một hệ thống chạy thực tế trong 30 ngày. Nguồn: `results/baseline.json` và `results/baseline.requests.jsonl`.
-
-**A2. p95 TTFT tính lại và đối chiếu**
-
-Đọc từng dòng JSON trong `results/baseline.requests.jsonl`, lọc request có `status == 200` và TTFT hợp lệ, rồi sắp xếp TTFT tăng dần. Để khớp quy ước của harness, chỉ số lấy mẫu tính từ 0 là `min(n - 1, int(0.95 * n))`.
-
-Có 137 mẫu hợp lệ nên chỉ số là 130, tức phần tử thứ 131. Giá trị tính lại là **184,5 ms**, khớp `ttft_ms.p95` trong `results/baseline.json`. Các thư viện dùng nội suy percentile có thể cho kết quả khác; cần ghi rõ quy ước khi so sánh.
-
-**A3. Error budget 30 ngày**
-
-Với SLO khả dụng 99%, phần lỗi cho phép là 1%:
-
-```text
-Tổng thời gian = 30 × 24 × 60 = 43.200 phút
-Budget quy đổi theo thời gian = 43.200 × 0,01 = 432 phút
-Tổng request ở 300 request/phút = 43.200 × 300 = 12.960.000
-Budget request lỗi = 12.960.000 × 0,01 = 129.600 request
-```
-
-432 phút là cách quy đổi khi coi lưu lượng đều; SLO availability trong lab được đánh giá theo request. Mức availability 0,99 được ghi trong `results/baseline.json`; giả định 300 request/phút lấy từ đề bài.
+**A3.** Với phần lỗi cho phép 1%, budget quy đổi là `30 × 24 × 60 × 0,01 = 432` phút. Ở 300 request/phút, tổng lưu lượng là 12960000 request và budget lỗi là `12960000 × 0,01 = 129600` request. Phép quy đổi thời gian giả định tải đều, còn availability của lab tính theo request.
 
 ## Phần B: Resilience dưới chaos
 
-**B1. Bảng trước/sau theo từng hook**
+**B1.** Các ô trình bày success theo %, TTFT p95 theo ms và amplification theo lượt gọi provider/request. Dấu “không có” nghĩa là không có request thành công để tính p95.
 
-Trong bảng, success dùng đơn vị %, p95 dùng ms, amp là số lượt gọi provider trên mỗi request. Hai dòng starter dùng cùng policy, chỉ khác lượt chạy; chênh lệch số đo chưa phải tác dụng của cải tiến.
-
-| Thay đổi | errors: success / p95 / amp | outage: success / p95 / amp | ratelimit: success / p95 / amp |
+| Phiên bản | errors: success / p95 / amp | outage: success / p95 / amp | ratelimit: success / p95 / amp |
 |---|---|---|---|
-| Starter lưu khi setup (`results/before/chaos.json`) | 76,81% / 166,3 / 1,0 | 0% / không có mẫu thành công / 1,0 | 83,95% / 173,3 / 1,0 |
-| Starter người học chạy (`results/chaos.json`, 17:54:22 UTC+7) | 76,81% / 159,5 / 1,0 | 0% / không có mẫu thành công / 1,0 | 85,19% / 196,4 / 1,0 |
-| Retry/backoff, tổng 2 lần gọi/model (`results/retry-1/chaos.json`) | 94,20% / 212,1 / 1,232 | 0% / không có mẫu thành công / 2,0 | 88,89% / 1.150,0 / 1,185 |
-| Thêm fallback-small (`results/fallback-1/chaos.json`) | 100% / 165,0 / 1,290 | 100% / 167,2 / 3,0 | 93,83% / 2.156,9 / 1,506 |
-| Thêm circuit breaker (`results/breaker-1/chaos.json`) | 100% / 174,5 / 1,290 | 100% / 109,8 / 1,203 | 86,42% / 1.151,5 / 1,222 |
-| Sau thay đổi hook: _(điền)_ | Chưa đo: _(điền)_ | Chưa đo: _(điền)_ | Chưa đo: _(điền)_ |
+| Starter | 76,81 / 166,3 / 1 | 0 / không có / 1 | 83,95 / 173,3 / 1 |
+| Retry | 94,20 / 212,1 / 1,232 | 0 / không có / 2 | 88,89 / 1150,0 / 1,185 |
+| Fallback | 100 / 165,0 / 1,290 | 100 / 167,2 / 3 | 93,83 / 2156,9 / 1,506 |
+| Breaker | 100 / 174,5 / 1,290 | 100 / 109,8 / 1,203 | 86,42 / 1151,5 / 1,222 |
+| Ghép bucket 6/6 | 86,96 / 171,2 / 1,101 | 86,96 / 117,7 / 1,072 | 76,54 / 165,3 / 0,765 |
+| Cấu hình cuối | 100 / 205,1 / 1,290 | 100 / 133,1 / 1,203 | 86,42 / 1149,1 / 1,198 |
 
-Ở lượt starter người học chạy, `errors` có 53/69 request thành công và 16 lỗi 503; `outage` có 69/69 lỗi 503; `ratelimit` có 69/81 request thành công và 12 lỗi 429. `mean_attempts = 1.0`, `amplification = 1.0`, `fallback_share = 0.0` trong cả ba kịch bản. Nguồn: `results/chaos.json`.
+Nguồn tương ứng là `results/before/chaos.json`, `results/retry-1/chaos.json`, `results/fallback-1/chaos.json`, `results/breaker-1/chaos.json`, `results/validation-initial/chaos.json` và `results/chaos.json`.
 
-Ở lượt retry đầu tiên, `errors` tăng lên 65/69 request thành công, đổi lại provider calls tăng từ 69 lên 85. Với `outage`, provider calls tăng từ 69 lên 138 nhưng success vẫn bằng 0: retry đã khuếch đại tải lên model đang sập. Với `ratelimit`, success tăng lên 72/81 nhưng chỉ 66/81 request vừa thành công vừa đạt TTFT, và p95 vượt mục tiêu 800 ms. `fallback_share` vẫn bằng 0. Nguồn: `results/retry-1/chaos.json`.
+Retry cải thiện lỗi ngẫu nhiên nhưng nhân đôi số lần gọi model đang sập. Fallback phục hồi outage, còn breaker giảm số lần gọi thất bại lặp lại. Cấu hình cuối đạt các ngưỡng success và amplification của `errors`/`outage` trong lượt chạy này.
 
-Sau khi bật fallback, `errors` đạt 69/69 request thành công với 89 lượt gọi provider và fallback share 7,25%. `outage` đạt 69/69 request thành công, tất cả dùng fallback, nhưng cần 207 lượt gọi provider: hai lần thử main-large rồi một lần gọi fallback cho mỗi request. `ratelimit` đạt 76/81 request thành công, chỉ 64/81 request đạt cả thành công và TTFT, với 122 lượt gọi provider. Nguồn: `results/fallback-1/chaos.json`.
+**B2.** Policy retry các status 429, 500, 502, 503 và 504, với tối đa hai lần gọi mỗi model. Backoff dùng full jitter, base 0,05 giây và trần jitter 0,20 giây. Khi có `retry-after`, thời gian yêu cầu được cộng vào phần chờ. Các lỗi 400/401/403 cần sửa request hoặc quyền truy cập nên không thử lại nguyên trạng. Breaker mở sau năm lần thất bại liên tiếp, chờ hai giây rồi nhận một request thăm dò. Khóa bảo vệ trạng thái, còn số thế hệ loại kết quả cũ đến muộn.
 
-Sau khi thêm breaker, `errors` vẫn đạt 69/69 request thành công và 89 lượt gọi provider. Với `outage`, cả 69 request vẫn thành công qua fallback trong khi provider calls giảm từ 207 còn 83, amplification từ 3,0 còn 1,203 và p95 từ 167,2 còn 109,8 ms. Các ngưỡng success và amplification của `errors`/`outage` trong rubric đều đạt ở lượt này. Nguồn: `results/breaker-1/chaos.json`.
-
-p95 chỉ tính trên request thành công. Vì vậy p95 thấp riêng lẻ không bù được tỷ lệ lỗi cao; `null` ở outage phản ánh không có mẫu thành công, không phải latency bằng 0. Việc đạt ngưỡng trong lượt đo này cần được kiểm tra lại với policy cuối trước khi nộp.
-
-**B2. Status được retry và lý do**
-
-Starter có `is_retryable` luôn trả `False` và chỉ gọi một lần/request. Trong lượt `retry-1`, policy cho phép thử lại các status 429, 500, 502, 503, 504; tổng số lần gọi tối đa mỗi model là 2. `backoff_delay` dùng full jitter với base 0,05 giây, trần jitter 0,20 giây và cộng thời gian `retry-after` khi có. Với chỉ một lần retry, khoảng jitter trước lần đó tối đa là 0,05 giây. Đây là tham số của lượt thử đầu, chưa phải cấu hình đã tối ưu. Nguồn đối chiếu policy: metadata của `results/retry-1/chaos.json` và bản `submission/policy.py` ở lượt đo này.
-
-Hướng thiết kế cần thử nghiệm là phân biệt lỗi tạm thời với lỗi request hoặc quyền truy cập. 429 cần tôn trọng `retry-after` và phần deadline còn lại; 503/504 có thể có cơ hội phục hồi nhưng retry liên tục khi provider sập sẽ tăng tải. Lỗi 400/401/403 thường cần sửa đầu vào hoặc quyền truy cập, gửi lại nguyên request không giải quyết nguyên nhân. Retry cần đi cùng backoff, jitter và giới hạn số lần thử; outage cần xem xét breaker/fallback.
-
-Kết quả cho thấy retry giúp xử lý một phần lỗi ngẫu nhiên nhưng không khắc phục được outage; fallback phục hồi outage và breaker giảm số lần gọi vào model đang sập. Breaker dùng khóa bảo vệ trạng thái, thời gian monotonic cho cooldown, một request thăm dò ở half-open và số thế hệ để bỏ kết quả request cũ đến muộn. Gateway kiểm tra `allow()` trước vòng retry, nên một request đã được nhận vẫn có thể gọi provider thêm lần nữa khi breaker vừa mở.
-
-Bản đang thử giữ tập status retry ở trên cùng giới hạn hai lần gọi/model. Quyết định cuối sau khi đo admission control và chạy lại toàn bộ: _(điền)_.
-
-**B3. Đánh đổi `retry-after` với TTFT**
-
-Trong lượt starter mới, `ratelimit` đạt success 85,19%, p95 TTFT 196,4 ms và amp 1,0 (`results/chaos.json`). Provider có thể yêu cầu chờ ít nhất một giây; riêng thời gian chờ đó đã vượt mục tiêu TTFT 800 ms. Chờ để tăng success rate có thể làm giảm tỷ lệ request đạt latency SLO. Ngược lại, retry ngay khi chưa đủ quota có thể chỉ làm tăng amplification.
-
-Lượt `retry-1` xác nhận đánh đổi này: success tăng từ 85,19% lên 88,89%, trong khi good rate giảm từ 85,19% xuống 81,48%; p95 tăng từ 196,4 lên 1.150,0 ms và amp tăng từ 1,0 lên 1,185. Có 72 request thành công nhưng chỉ 66 request đạt TTFT. Nguồn so sánh: `results/chaos.json` và `results/retry-1/chaos.json`.
-
-Sau khi thêm fallback, success tăng tiếp lên 93,83% nhưng good rate giảm còn 79,01%; p95 là 2.156,9 ms và amp là 1,506 (`results/fallback-1/chaos.json`). Có 76 request thành công nhưng chỉ 64 request đạt TTFT. Quota ITPM của provider dùng chung theo API key giữa các model, nên fallback không tạo quota mới; đổi model sau khi retry còn có thể tiếp tục chờ quota.
-
-Ở `breaker-1`, success là 86,42%, good rate 80,25%, p95 1.151,5 ms và amp 1,222: giảm tải và độ trễ so với fallback-only, nhưng vẫn vượt TTFT 800 ms và có ít request thành công hơn. Có 70/81 request thành công, 65/81 request đạt cả thành công và TTFT, 8 phản hồi 429 và 3 phản hồi 503. Nguồn: `results/breaker-1/chaos.json`.
-
-Log `results/breaker-1/chaos-ratelimit.requests.jsonl` cho thấy ba phản hồi 503 có `reason = "breaker_open"` và `attempts = 0`: gateway từ chối khi breaker mở, không có bằng chứng model bị sập trong các request này. Gateway truyền cho breaker chỉ tín hiệu thành công/thất bại, nên 429 cũng bị tính như một lần thất bại. Đây là giới hạn cần lưu ý khi dùng breaker theo model cho sự cố quota theo key.
-
-Trần jitter không giới hạn tổng thời gian chờ khi có `retry-after`. Bước tiếp theo là đo và thêm admission control theo tenant, rồi đánh giá lại đánh đổi availability/latency. Kết quả và quyết định cuối: _(điền)_.
+**B3.** Bản cuối giữ retry có giới hạn và tôn trọng `retry-after`, đồng thời chấp nhận rằng quota thấp có thể làm TTFT vượt mục tiêu. `ratelimit` đạt 70/81 request thành công nhưng chỉ 63/81 request đạt cả thành công và TTFT, với p95 1149,1 ms (`results/chaos.json`). Fallback dùng chung quota theo API key nên không tạo thêm quota. Gateway chỉ truyền tín hiệu thành công/thất bại cho breaker, khiến 429 cũng có thể góp phần mở breaker. Vì vậy kịch bản này chưa đạt toàn bộ SLO, dù các ngưỡng resilience chính đã đạt.
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1. Cách chọn `tenant_rate_per_s`, `tenant_burst`**
+**C1.** Bucket ban đầu ở rate 6 và burst 6 bảo vệ được shop, nhưng thấp hơn tải 8 request/giây của baseline/chaos. Khi chạy chung, baseline chỉ còn success 67,15% do 45 phản hồi 429 (`results/validation-initial/baseline.json`). Cấu hình cuối tăng rate lên 10 request/giây/tenant và burst lên 12 để tiếp nhận tải bình thường có dao động. Mỗi request lấy một token, refill dùng thời gian monotonic và cùng khóa với phép trừ token.
 
-Starter chưa giới hạn tenant hiệu quả vì `TokenBucket.allow()` luôn cho qua. Trong lượt `bucket-1`, bucket đã được triển khai với tốc độ nạp 6 request/giây/tenant và dung lượng 6 token, áp dụng cùng quy tắc cho mọi tenant. Bucket khởi tạo đầy, nạp theo thời gian monotonic, mỗi request lấy một token; refill và trừ token nằm trong cùng khóa để tránh nhiều thread tiêu vượt số token hiện có.
+Tổng inflight được giới hạn mềm ở 12 để giảm hàng đợi khi nhiều tenant cùng tăng tải. Hook chỉ dùng số request đang xử lý, không đọc tên kịch bản. Đây là cấu hình đã kiểm tra trên bộ tải của lab, chưa được xác nhận cho mọi phân phối lưu lượng.
 
-Đây là cấu hình thử đầu: rate 6 cao hơn tải trung bình 5 request/giây của shop trong đề; tổng giới hạn dài hạn của hai tenant là 12 request/giây, thấp hơn capacity main danh định khoảng 16,30 request/giây đã ước lượng ở D2. Burst 6 cho phép lượng tải dồn ngắn nhưng vẫn cần đo tác động lên hàng đợi. Tải Poisson có thể dồn nhiều request trong thời gian ngắn, nên rate lớn hơn trung bình không tự bảo đảm mọi request hợp lệ đều được nhận.
+**C2.** Kết quả trước admission control lấy từ `results/fairness-before/fairness.json`, còn kết quả cuối lấy từ `results/fairness.json`.
 
-Kết quả `results/bucket-1/fairness.json` cho thấy shop đạt success/good rate 100% và p95 287,0 ms trong lượt thử. Với ba tenant, tổng rate có thể lên 18 request/giây, nên cần admission control tổng. Bản `shed-1` giữ rate/burst ở 6 và đặt `max_inflight = 12`; `should_shed` từ chối khi inflight không nhỏ hơn ngưỡng này. Đây là ngưỡng thử, chưa chứng minh tối ưu. Bộ đếm được đọc và tăng ở hai đoạn khóa riêng trong gateway, nên giới hạn là giới hạn mềm khi nhiều request đến đồng thời.
+| Mốc | Shop good rate | Shop p95, ms | Noisy good rate | Noisy p95, ms |
+|---|---:|---:|---:|---:|
+| Trước giới hạn tải | 11,11% | 11800,6 | 6,23% | 10808,0 |
+| Cấu hình cuối | 94,44% | 355,0 | 34,43% | 443,8 |
 
-**C2. Từ chối sớm so với xếp hàng**
+Shop có 34/36 request tốt, đạt yêu cầu 90%. Noisy có 194 request bị quota từ chối, còn shedding trả 503 cho hai request shop và sáu request noisy. Việc từ chối sớm giữ độ trễ cho các request được xử lý, nhưng toàn bộ bài đo vẫn chỉ có 139/341 request thành công, tương đương 40,76%. Do đó mức bảo vệ shop đạt yêu cầu phần C trong khi availability trên toàn bộ tải spam vẫn thấp.
 
-Bộ starter trong `results/before/fairness.json` cho kết quả:
-
-| Tenant | Request | Success rate | Good rate | TTFT p95 (ms) | Mã lỗi |
-|---|---:|---:|---:|---:|---|
-| shop | 36 | 91,67% | 11,11% | 9.937,0 | 3 × 504 |
-| noisy | 305 | 88,20% | 4,59% | 9.938,8 | 28 × 429; 8 × 504 |
-
-Sau khi thêm resilience nhưng trước khi giới hạn tenant, lượt `results/fairness-before/fairness.json` cho kết quả:
-
-| Tenant | Request | Success rate | Good rate | TTFT p95 (ms) | Mã lỗi |
-|---|---:|---:|---:|---:|---|
-| shop | 36 | 88,89% | 11,11% | 11.800,6 | 4 × 503 |
-| noisy | 305 | 89,51% | 6,23% | 10.808,0 | 2 × 429; 30 × 503 |
-
-Shop có 32 request thành công nhưng chỉ 4/36 request đạt cả thành công và TTFT. Mốc này dùng cùng phiên bản policy với `breaker-1`, nên phù hợp để so riêng tác dụng của token bucket và shedding.
-
-Sau khi thêm token bucket, `results/bucket-1/fairness.json` ghi nhận:
-
-| Tenant | Request | Success rate | Good rate | TTFT p95 (ms) | Mã lỗi |
-|---|---:|---:|---:|---:|---|
-| shop | 36 | 100% | 100% | 287,0 | Không có |
-| noisy | 305 | 21,31% | 21,31% | 360,3 | 240 × 429 |
-
-Shop tăng từ 4 lên 36 request đạt cả thành công và TTFT, p95 giảm từ 11.800,6 xuống 287,0 ms. Noisy có 65 request được xử lý thành công và 240 request bị giới hạn. Log `results/bucket-1/fairness.requests.jsonl` xác nhận cả 240 phản hồi 429 đều có `reason = "tenant_rate_limit"`, `attempts = 0`: gateway từ chối ngay tại quota tenant, không gọi provider cho các request này.
-
-Toàn bộ bài đo chỉ có 101/341 request thành công, success rate 29,62%, vì harness vẫn tính các request bị giới hạn vào tổng số request. Kết quả đạt mục tiêu bảo vệ shop trong phần C, chưa thể coi là đạt availability 99% cho toàn bộ tải có tenant spam.
-
-Mốc trước cho thấy retry, breaker và fallback chưa tạo được giới hạn tải theo tenant. Token bucket đã hạn chế tải noisy trước khi vào provider và bảo vệ request shop. Từ chối sớm request vượt khả năng xử lý có thể giữ capacity cho request còn lại, nhưng vẫn ảnh hưởng availability; cần đánh giá good rate, success rate và độ trễ cùng nhau.
-
-Trong `results/shed-1/fairness.json`, shop vẫn đạt success/good rate 100%, p95 275,5 ms; noisy đạt 21,31%, p95 343,0 ms. Có 101 request thành công và 240 phản hồi 429. Đối chiếu `results/shed-1/fairness.requests.jsonl` cho thấy tất cả 429 là `tenant_rate_limit` và không có `reason = "shed"`. Vì vậy fairness xác nhận shop tiếp tục được bảo vệ sau khi thêm hook, nhưng không cung cấp bằng chứng shedding trực tiếp cải thiện kết quả ở lượt tải này. Chênh lệch p95 so với bucket-only có thể do dao động giữa các lượt chạy.
-
-**C3. Token bucket khi có nhiều replica**
-
-Nếu mỗi replica có bucket trong RAM riêng, một tenant có thể dùng nhiều bucket qua bộ cân bằng tải; tổng hạn mức có thể tăng theo số replica. Production cần giới hạn tổng bằng trạng thái dùng chung và thao tác nguyên tử, chẳng hạn Redis với Lua, hoặc cơ chế phân bổ quota giữa replica. Với LLM cần xét thêm token đầu vào/đầu ra vì các request có chi phí rất khác nhau. Cần xác định rõ cách xử lý khi dịch vụ quota không sẵn sàng.
+**C3.** Bucket trong RAM được nhân lên theo số replica gateway, nên không duy trì quota tổng nếu cân bằng tải qua nhiều replica. Production cần trạng thái chia sẻ và phép cập nhật nguyên tử, chẳng hạn Redis với Lua, cùng quy tắc xử lý khi hệ thống quota lỗi. Với LLM, quota còn cần xét token đầu vào và đầu ra vì chi phí mỗi request khác nhau.
 
 ## Phần D: Capacity, đầu gối, Little's law
 
-**D1. Đầu gối và goodput theo offered**
+**D1.** Bảng dùng `results/before/ramp.csv` và `results/ramp.csv` để so starter với toàn bộ policy cuối.
 
-Nguồn starter: `results/before/ramp.csv` và `results/before/ramp_meta.json`.
+| Offered, request/s | Goodput starter | Goodput cuối | TTFT p95 cuối, ms | Good rate cuối |
+|---:|---:|---:|---:|---:|
+| 4 | 3,50 | 3,50 | 169,1 | 100% |
+| 8 | 6,33 | 6,33 | 210,1 | 100% |
+| 12 | 11,83 | 11,67 | 428,6 | 98,59% |
+| 16 | 16,00 | 16,00 | 502,8 | 91,43% |
+| 20 | 7,00 | 15,67 | 523,6 | 81,03% |
+| 24 | 6,83 | 15,83 | 543,0 | 65,52% |
+| 28 | 3,50 | 16,00 | 552,1 | 54,24% |
 
-| Offered (request/s) | Goodput (request/s) | Good rate | TTFT p95 (ms) |
-|---:|---:|---:|---:|
-| 4 | 3,50 | 100% | 165,5 |
-| 8 | 6,33 | 100% | 174,9 |
-| 12 | 11,83 | 100% | 400,7 |
-| 16 | 16,00 | 91,43% | 834,0 |
-| 20 | 7,00 | 36,21% | 1.622,6 |
-| 24 | 6,83 | 28,28% | 3.229,2 |
-| 28 | 3,50 | 11,86% | 5.178,8 |
+Ở bậc 28, goodput bằng `16 / 16 = 100%` mức cao nhất, vượt yêu cầu 80%. `first_step_below_slo_rps` bằng 12 vì một request lỗi làm good rate còn 70/71, dưới 99%, dù p95 vẫn thấp. Đây là mốc vi phạm SLI kết hợp, khác với vùng goodput đi ngang quanh 16 request/s.
 
-Bậc 16 request/s là bậc đầu `good_rate` dưới 0,99, đồng thời p95 đã vượt 800 ms. Sau đó goodput giảm mạnh dù offered tăng; vùng chuyển tiếp quan sát được nằm giữa bậc 12 và 16 request/s. `max_goodput_rps = 16.0` không có nghĩa bậc đó đạt SLO. Mỗi bậc chỉ được chạy trong thời gian ngắn và tải đến ngẫu nhiên, nên không coi các mức này là capacity production đã xác nhận.
+Hai lượt cũ trong `results/bucket-1/ramp_meta.json` và `results/shed-1/ramp_meta.json` cùng ghi hash `a9bb08338ecb9`. Harness lấy hash cuối lượt và nạp policy theo từng bậc, nên chưa đủ bằng chứng quy chênh lệch hai lượt đó riêng cho shedding.
 
-Kết quả sau cải tiến, nguồn `results/shed-1/ramp.csv`:
+**D2.** Theo Little, `L = λ × W`. Với sáu slot và 32 output token, thời gian chiếm slot danh định là `0,120 + 31 × 0,008 = 0,368` giây, tương ứng capacity khoảng 16,30 request/giây. Từ `results/baseline.requests.jsonl`, `total_ms` trung bình là 416,869 ms, cho đại lượng gần đúng `6 / 0,416869 ≈ 14,39` request/giây. `total_ms` gồm cả HTTP, gateway và hàng đợi nên chưa phải phép đo trực tiếp thời gian chiếm slot. Các giá trị này giúp giải thích vùng goodput bão hòa.
 
-| Offered (request/s) | Goodput (request/s) | Success/good rate | TTFT p95 (ms) |
-|---:|---:|---:|---:|
-| 4 | 3,50 | 100% | 167,7 |
-| 8 | 6,33 | 100% | 175,1 |
-| 12 | 11,83 | 100% | 384,8 |
-| 16 | 16,50 | 94,29% | 428,3 |
-| 20 | 16,17 | 83,62% | 491,0 |
-| 24 | 16,50 | 68,28% | 490,7 |
-| 28 | 16,67 | 56,50% | 489,1 |
-
-Ở bậc 28, tỷ lệ `goodput / max_goodput = 16,67 / 16,67 = 100%`, đạt tiêu chí ít nhất 80%. So với starter ở cùng bậc, goodput tăng từ 3,50 lên 16,67 và p95 giảm từ 5.178,8 xuống 489,1 ms. Đây là kết quả của toàn bộ policy đã cải tiến, không tách riêng đóng góp của từng hook.
-
-`first_step_below_slo_rps` vẫn bằng 16 (`results/shed-1/ramp_meta.json`) vì good rate ở bậc đó là 0,9429, dưới 0,99, dù p95 chỉ 428,3 ms. Từ chối tải vượt khả năng giúp giữ độ trễ của request thành công và goodput, nhưng success/good rate trên toàn bộ offered vẫn giảm. Không kết luận toàn bộ SLO đạt ở bậc 28 chỉ vì tiêu chí goodput của phần D đạt.
-
-**Giới hạn của phép so sánh.** `results/bucket-1/ramp_meta.json` và `results/shed-1/ramp_meta.json` cùng ghi policy hash `a9bb08338ecb99ff4f0de2964df1df46551c0befb52b10781ddcf0dcf19130c0`, trong khi `bucket-1/fairness.json` có hash khác. Harness lấy hash khi kết thúc và nạp policy ở từng bậc; tên thư mục chưa đủ xác nhận lượt ramp đầu giữ bản bucket-only suốt quá trình. Vì vậy không dùng chênh lệch hai ramp gần nhất để khẳng định riêng tác dụng shedding. Mốc so trước/sau chính là starter trong `results/before/` với policy hiện tại trong `results/shed-1/`.
-
-**D2. Kiểm Little's law**
-
-Little's law là `L = λ × W`. Để ước lượng công suất của provider, dùng thời gian một decode slot bị chiếm, gồm cả chờ token đầu và sinh hết phản hồi.
-
-Theo cấu hình mô phỏng `main-large` trong `vlab/provider.py`, có 6 slot, TTFT cơ sở 0,120 giây và khoảng cách token cơ sở 0,008 giây. Log baseline ghi 32 output token/request (`results/baseline.requests.jsonl`), nên ước lượng lý thuyết là:
-
-```text
-W danh định = 0,120 + (32 − 1) × 0,008 = 0,368 giây
-Capacity danh định ≈ 6 / 0,368 ≈ 16,30 request/s
-```
-
-Tính từ log baseline hiện tại, `total_ms` trung bình là 403,234 ms. Nếu dùng làm đại lượng gần đúng cho thời gian phục vụ, capacity tương ứng khoảng `6 / 0,403234 = 14,88 request/s`. Tuy nhiên `total_ms` còn gồm thời gian hàng đợi, HTTP và xử lý gateway; đây không phải phép đo trực tiếp thời gian chiếm slot. Hai ước lượng nằm gần vùng ramp bắt đầu suy giảm, nhưng chưa đủ để xác nhận chính xác capacity đạt SLO.
-
-**D3. Ước lượng replica cho 60 request/s**
-
-Trong các bậc starter đã đo, bậc offered 12 request/s đạt success 100%, good rate 100% và p95 400,7 ms; goodput quan sát là 11,83 request/s (`results/before/ramp.csv`). Nếu lấy mức goodput này làm cơ sở thận trọng thì số provider replica sơ bộ là `ceil(60 / 11,83) = 6`.
-
-Ước lượng giả định các provider có tài nguyên độc lập, chia tải đều, phân phối request tương tự bài đo và gateway không trở thành nút thắt. Đây chưa phải bằng chứng hệ thống 6 replica giữ được SLO ở 60 request/s. Cần đo lâu hơn, xác định phần công suất dự phòng và đánh giá trường hợp mất replica. Số replica gateway cần benchmark riêng; không suy ra từ số slot provider.
-
-Với policy sau cải tiến, bậc 12 vẫn có success/good rate 100% và goodput 11,83, p95 giảm còn 384,8 ms (`results/shed-1/ramp.csv`). Theo cách ước lượng thận trọng ở trên, số provider sơ bộ vẫn là 6. Peak 16,67 ở offered 28 không được dùng làm capacity đạt SLO vì success tại đó chỉ 56,5%. Mỗi bậc chỉ phát tải sáu giây và harness tính completion trên khoảng phát tải đó, nên peak ngắn hạn không thay thế benchmark tải ổn định.
-
-Phương án ước lượng ban đầu là 6 cặp gateway/provider độc lập, tương ứng 6 gateway và 6 provider. Nếu cân bằng đều, mỗi cặp nhận khoảng 10 request/giây, thấp hơn goodput 11,83 đã quan sát ở bậc đạt SLO; nếu ba tenant chia tải đều thì mỗi tenant gửi khoảng 3,33 request/giây/cặp, dưới rate 6 của bucket cục bộ. Đây là phép tính theo giả định, chưa phải kết quả thử hệ thống đa replica hay số gateway tối thiểu.
-
-Nếu chỉ tăng provider nhưng giữ một gateway với bucket hiện tại, ba tenant có tổng hạn mức dài hạn 18 request/giây tại gateway. Vì vậy cần xác định quota tổng và cách phân phối quota khi scale; dùng bucket cục bộ ở nhiều replica sẽ thay đổi hạn mức tổng như đã nêu ở C3. Trước khi triển khai thực tế cần kiểm tra tài nguyên độc lập, phân phối tải, độ dài phản hồi, quota provider và trường hợp mất một replica; số 6 ở đây chưa bảo đảm yêu cầu chịu mất replica.
+**D3.** Bậc cao nhất đã đo đạt cả success ít nhất 99% và p95 không quá 800 ms là offered 8, với goodput 6,33. Ước lượng thận trọng cho 60 request/giây là `ceil(60 / 6,33) = 10` cặp gateway/provider. Giả định tài nguyên độc lập và cân bằng đều, mỗi cặp nhận khoảng 6 request/giây. Đây chưa phải số replica tối thiểu hoặc kết quả benchmark đa replica. Cần kiểm tra quota tổng, phân phối tải, độ dài phản hồi và khả năng chịu mất replica trước khi triển khai.
 
 ## Phần E: Cảnh báo, runbook, postmortem
 
-**E1.** Ngưỡng và % budget mỗi rule: _(điền)_
+**E1.** Bộ rule dùng cả cửa sổ dài và ngắn để xác nhận mức tiêu budget đáng kể trong khi sự cố vẫn diễn ra. Tham số khởi đầu dựa trên [Google SRE Workbook](https://sre.google/workbook/alerting-on-slos/).
 
-**E2.** Runbook cảnh báo page nhanh: _(điền)_
+| Rule | Severity | Cửa sổ dài/ngắn, phút | Burn rate | Budget quy đổi |
+|---|---|---:|---:|---:|
+| page-fast | page | 60 / 5 | 14,4 | 2% |
+| page-slow | page | 360 / 30 | 6 | 5% |
+| ticket-sustained | ticket | 4320 / 360 | 1 | 10% |
 
-**E3.** Postmortem sự cố `fast_burn` (≤ 1 trang): _(điền)_
+Với lưu lượng đều, `budget (%) = burn × long_window_min / 43200 × 100`, nên ba dòng tương ứng 2%, 5% và 10%. Budget thực tế lấy từ replay vì tải ngày và đêm khác nhau. So với 5 noise pages của `results/alerts-before/alerts.json`, bộ cuối trong `results/alerts.json` có noise pages bằng 0, page fast/slow sau 34/273 phút, ticket chronic sau 2200 phút và không page chronic hoặc blip.
+
+**E2.** Khi có page, thực hiện runbook sau:
+
+1. Xác nhận rule, burn của hai cửa sổ, success rate, good rate và TTFT p95 để đánh giá ảnh hưởng.
+2. Lọc log theo `correlation_id`, `tenant`, `model`, rồi xem `status`, `reason`, `attempts` và `total_ms`. Phân biệt quota gateway, quota provider, `breaker_open` và `shed`.
+3. Kiểm tra fallback nếu model lỗi, giới hạn retry nếu amplification tăng, hoặc điều chỉnh quota/admission control khi tải dồn. Ghi lại thời điểm và cấu hình mỗi thay đổi.
+4. Kiểm tra `/healthz`, `/readyz` và request thử, sau đó theo dõi lại các chỉ số theo tenant. Chuyển xử lý cho người phụ trách gateway/provider nếu không phục hồi hoặc ảnh hưởng lan rộng.
+5. Đóng sự cố khi chỉ số trở lại mục tiêu và cảnh báo hết qua các cửa sổ quan sát. Lưu timeline cùng action item. Các thao tác giảm thiểu cần được kiểm tra ở môi trường triển khai.
+
+**E3.** Replay `fast_burn` chèn tỷ lệ lỗi mục tiêu 25% trong 60 phút và tiêu hao 4,66% error budget theo cách tính harness (`results/alerts.json`). Injection bắt đầu ở phút 7800, rule page ở phút 7834 và khoảng lỗi kết thúc ở phút 7860. Đây là timeline mô phỏng, chưa có thử nghiệm can thiệp lên gateway trong incident này.
+
+Nguyên nhân xác nhận được là fault injection. Bộ rule phát hiện chậm hơn starter nhưng loại page cho blip, giảm nhiễu xuống 0 và chuyển chronic sang ticket. Giới hạn còn lại là chưa kiểm tra thao tác giảm thiểu trong runtime. Chu Nguyễn Tùng Dương phụ trách đối chiếu kết quả và hash trước khi nộp CP5. Trước khi triển khai, cần thử runbook, fallback và cơ chế gộp các page cùng incident.
 
 ## Ghi chú dùng AI
 
-OpenAI Codex hỗ trợ cài đặt môi trường, giải thích SLI/SLO và biên soạn bản nháp phần A, gợi ý code retry/backoff, circuit breaker và hướng dẫn bật fallback, gợi ý token bucket, shedding và phân tích fairness, phân tích capacity, goodput và các giả định về replica. Các số đo được đối chiếu với tệp kết quả của harness. Baseline và các lượt thử từng bước do người học trực tiếp chạy, còn bộ `results/before/` do Codex chạy khi chuẩn bị môi trường.
+OpenAI Codex hỗ trợ cài môi trường, đề xuất và hoàn thiện code, chạy kiểm tra, phân tích số đo và viết báo cáo. Skill `humanizer-viet-academic` được dùng để sửa văn phong, giữ nguyên dữ liệu và nguồn. Người học đã chạy các lượt thử từng bước, còn Codex chạy toàn bộ với policy cuối và kiểm tra hash, tệp frozen cùng p95 tính lại.
 
-Bản ghi này chỉ tổng hợp các phần đã nêu theo checkpoint, chưa khẳng định toàn bộ kết quả khớp policy cuối. Việc kiểm tra đồng nhất và hoàn thiện báo cáo sẽ thực hiện ở CP5.
+Các kiểm tra đo lường, hash và cấu trúc cuối đạt 11/11 tiêu chí. Bộ pytest gốc có ba test đạt và hai test thất bại vì còn giả định starter: outage phải trả 503, còn replay phải page blip và tạo nhiễu. Policy cuối trả thành công qua fallback và loại các cảnh báo đó, nên hai assertion không còn khớp hành vi mới. Bộ pytest gốc vẫn chưa đạt toàn bộ, còn tests và CI được giữ nguyên.
+
+Bộ kiểm tra `python -m labkit` báo “Sẵn sàng nộp.” với kết quả khớp policy hiện tại. Cả tám tệp frozen còn nguyên và báo cáo không còn ô trống.
