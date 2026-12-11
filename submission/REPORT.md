@@ -4,7 +4,7 @@ Họ tên: Chu Nguyễn Tùng Dương · MSSV: 2A202604016
 
 Máy đo: Intel Core i5-13500H, 12 lõi/16 luồng, Windows 11 Home Single Language 10.0.26100 và Python 3.13.9 AMD64 trong môi trường `.venv`.
 
-Bản ghi CP2 gồm các phần A đến B từ những lượt đo đã lưu trước lần kiểm tra toàn bộ cuối. Các phần tiếp theo giữ chỗ để hoàn thiện ở checkpoint sau.
+Bản ghi CP3 gồm các phần A đến C từ những lượt đo đã lưu trước lần kiểm tra toàn bộ cuối. Các phần tiếp theo giữ chỗ để hoàn thiện ở checkpoint sau.
 
 Mọi số liệu dẫn kèm đường dẫn tệp trong `results/`.
 
@@ -89,11 +89,50 @@ Trần jitter không giới hạn tổng thời gian chờ khi có `retry-after`
 
 ## Phần C: Công bằng giữa tenant và load shedding
 
-**C1.** Cách chọn `tenant_rate_per_s`, `tenant_burst`: _(điền)_
+**C1. Cách chọn `tenant_rate_per_s`, `tenant_burst`**
 
-**C2.** 503 sớm so với xếp hàng, số `shop`/`noisy` trước và sau: _(điền)_
+Starter chưa giới hạn tenant hiệu quả vì `TokenBucket.allow()` luôn cho qua. Trong lượt `bucket-1`, bucket đã được triển khai với tốc độ nạp 6 request/giây/tenant và dung lượng 6 token, áp dụng cùng quy tắc cho mọi tenant. Bucket khởi tạo đầy, nạp theo thời gian monotonic, mỗi request lấy một token; refill và trừ token nằm trong cùng khóa để tránh nhiều thread tiêu vượt số token hiện có.
 
-**C3.** Token bucket khi có nhiều replica và bản production: _(điền)_
+Đây là cấu hình thử đầu: rate 6 cao hơn tải trung bình 5 request/giây của shop trong đề; tổng giới hạn dài hạn của hai tenant là 12 request/giây, thấp hơn capacity main danh định khoảng 16,30 request/giây đã ước lượng ở D2. Burst 6 cho phép lượng tải dồn ngắn nhưng vẫn cần đo tác động lên hàng đợi. Tải Poisson có thể dồn nhiều request trong thời gian ngắn, nên rate lớn hơn trung bình không tự bảo đảm mọi request hợp lệ đều được nhận.
+
+Kết quả `results/bucket-1/fairness.json` cho thấy shop đạt success/good rate 100% và p95 287,0 ms trong lượt thử. Với ba tenant, tổng rate có thể lên 18 request/giây, nên cần admission control tổng. Bản `shed-1` giữ rate/burst ở 6 và đặt `max_inflight = 12`; `should_shed` từ chối khi inflight không nhỏ hơn ngưỡng này. Đây là ngưỡng thử, chưa chứng minh tối ưu. Bộ đếm được đọc và tăng ở hai đoạn khóa riêng trong gateway, nên giới hạn là giới hạn mềm khi nhiều request đến đồng thời.
+
+**C2. Từ chối sớm so với xếp hàng**
+
+Bộ starter trong `results/before/fairness.json` cho kết quả:
+
+| Tenant | Request | Success rate | Good rate | TTFT p95 (ms) | Mã lỗi |
+|---|---:|---:|---:|---:|---|
+| shop | 36 | 91,67% | 11,11% | 9.937,0 | 3 × 504 |
+| noisy | 305 | 88,20% | 4,59% | 9.938,8 | 28 × 429; 8 × 504 |
+
+Sau khi thêm resilience nhưng trước khi giới hạn tenant, lượt `results/fairness-before/fairness.json` cho kết quả:
+
+| Tenant | Request | Success rate | Good rate | TTFT p95 (ms) | Mã lỗi |
+|---|---:|---:|---:|---:|---|
+| shop | 36 | 88,89% | 11,11% | 11.800,6 | 4 × 503 |
+| noisy | 305 | 89,51% | 6,23% | 10.808,0 | 2 × 429; 30 × 503 |
+
+Shop có 32 request thành công nhưng chỉ 4/36 request đạt cả thành công và TTFT. Mốc này dùng cùng phiên bản policy với `breaker-1`, nên phù hợp để so riêng tác dụng của token bucket và shedding.
+
+Sau khi thêm token bucket, `results/bucket-1/fairness.json` ghi nhận:
+
+| Tenant | Request | Success rate | Good rate | TTFT p95 (ms) | Mã lỗi |
+|---|---:|---:|---:|---:|---|
+| shop | 36 | 100% | 100% | 287,0 | Không có |
+| noisy | 305 | 21,31% | 21,31% | 360,3 | 240 × 429 |
+
+Shop tăng từ 4 lên 36 request đạt cả thành công và TTFT, p95 giảm từ 11.800,6 xuống 287,0 ms. Noisy có 65 request được xử lý thành công và 240 request bị giới hạn. Log `results/bucket-1/fairness.requests.jsonl` xác nhận cả 240 phản hồi 429 đều có `reason = "tenant_rate_limit"`, `attempts = 0`: gateway từ chối ngay tại quota tenant, không gọi provider cho các request này.
+
+Toàn bộ bài đo chỉ có 101/341 request thành công, success rate 29,62%, vì harness vẫn tính các request bị giới hạn vào tổng số request. Kết quả đạt mục tiêu bảo vệ shop trong phần C, chưa thể coi là đạt availability 99% cho toàn bộ tải có tenant spam.
+
+Mốc trước cho thấy retry, breaker và fallback chưa tạo được giới hạn tải theo tenant. Token bucket đã hạn chế tải noisy trước khi vào provider và bảo vệ request shop. Từ chối sớm request vượt khả năng xử lý có thể giữ capacity cho request còn lại, nhưng vẫn ảnh hưởng availability; cần đánh giá good rate, success rate và độ trễ cùng nhau.
+
+Trong `results/shed-1/fairness.json`, shop vẫn đạt success/good rate 100%, p95 275,5 ms; noisy đạt 21,31%, p95 343,0 ms. Có 101 request thành công và 240 phản hồi 429. Đối chiếu `results/shed-1/fairness.requests.jsonl` cho thấy tất cả 429 là `tenant_rate_limit` và không có `reason = "shed"`. Vì vậy fairness xác nhận shop tiếp tục được bảo vệ sau khi thêm hook, nhưng không cung cấp bằng chứng shedding trực tiếp cải thiện kết quả ở lượt tải này. Chênh lệch p95 so với bucket-only có thể do dao động giữa các lượt chạy.
+
+**C3. Token bucket khi có nhiều replica**
+
+Nếu mỗi replica có bucket trong RAM riêng, một tenant có thể dùng nhiều bucket qua bộ cân bằng tải; tổng hạn mức có thể tăng theo số replica. Production cần giới hạn tổng bằng trạng thái dùng chung và thao tác nguyên tử, chẳng hạn Redis với Lua, hoặc cơ chế phân bổ quota giữa replica. Với LLM cần xét thêm token đầu vào/đầu ra vì các request có chi phí rất khác nhau. Cần xác định rõ cách xử lý khi dịch vụ quota không sẵn sàng.
 
 ## Phần D: Capacity, đầu gối, Little's law
 
@@ -113,6 +152,6 @@ Trần jitter không giới hạn tổng thời gian chờ khi có `retry-after`
 
 ## Ghi chú dùng AI
 
-OpenAI Codex hỗ trợ cài đặt môi trường, giải thích SLI/SLO và biên soạn bản nháp phần A, gợi ý code retry/backoff, circuit breaker và hướng dẫn bật fallback. Các số đo được đối chiếu với tệp kết quả của harness. Baseline và các lượt thử từng bước do người học trực tiếp chạy, còn bộ `results/before/` do Codex chạy khi chuẩn bị môi trường.
+OpenAI Codex hỗ trợ cài đặt môi trường, giải thích SLI/SLO và biên soạn bản nháp phần A, gợi ý code retry/backoff, circuit breaker và hướng dẫn bật fallback, gợi ý token bucket, shedding và phân tích fairness. Các số đo được đối chiếu với tệp kết quả của harness. Baseline và các lượt thử từng bước do người học trực tiếp chạy, còn bộ `results/before/` do Codex chạy khi chuẩn bị môi trường.
 
 Bản ghi này chỉ tổng hợp các phần đã nêu theo checkpoint, chưa khẳng định toàn bộ kết quả khớp policy cuối. Việc kiểm tra đồng nhất và hoàn thiện báo cáo sẽ thực hiện ở CP5.

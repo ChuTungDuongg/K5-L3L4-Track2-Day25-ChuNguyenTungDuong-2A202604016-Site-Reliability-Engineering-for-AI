@@ -1,12 +1,9 @@
-"""Gateway reliability policy — THIS is the file you edit (Parts B and C).
+"""Gateway reliability policy for the Day 25 lab.
 
-The frozen gateway (vlab/gateway.py) imports this module and calls the hooks
-below on every request. The starter version runs, but it is naive on purpose:
-no retry, no circuit breaker, no per-tenant limit, no load shedding. Measure
-it first (`make baseline`, `make chaos`), then improve one hook at a time and
-measure again. Keep every change you can justify with a number.
-
-Rules: standard library only; do not import from vlab/; keep hook signatures.
+Bounded retries use full jitter and respect retry-after. Per-model circuit
+breakers allow a single half-open request, while per-tenant token buckets
+and an inflight limit control admission. All shared mutable state is locked.
+Only Python standard-library modules are used.
 """
 from __future__ import annotations
 
@@ -19,14 +16,14 @@ import time
 # --------------------------------------------------------------------------
 CONFIG = {
     "primary_model": "main-large",
-    "fallback_model": "fallback-small",          # e.g. "fallback-small"; None = no fallback
-    "max_attempts": 2,               # total tries per model (1 = no retry)
-    "request_timeout_s": 10.0,       # per provider call
-    "max_inflight": 1000,            # gateway concurrency cap (C)
-    "tenant_rate_per_s": 1000.0,     # token-bucket refill per tenant, requests/s (C)
-    "tenant_burst": 1000,            # token-bucket capacity per tenant (C)
-    "breaker_failure_threshold": 5,  # consecutive failures that open the breaker (B)
-    "breaker_reset_s": 2.0,          # how long the breaker stays open (B)
+    "fallback_model": "fallback-small",  # degraded model when the primary fails
+    "max_attempts": 2,                   # includes the initial call, per model
+    "request_timeout_s": 10.0,           # per provider call
+    "max_inflight": 12,                 # soft admission limit across tenants
+    "tenant_rate_per_s": 10.0,           # request-token refill per tenant
+    "tenant_burst": 12,                  # capacity of each tenant's bucket
+    "breaker_failure_threshold": 5,      # consecutive failed provider attempts
+    "breaker_reset_s": 2.0,              # cooldown before a half-open request
 }
 
 
@@ -54,7 +51,7 @@ def backoff_delay(
 
 
 def is_retryable(status: int) -> bool:
-    return status in {429, 500, 502, 503, 504}  
+    return status in {429, 500, 502, 503, 504}
 
 
 # --------------------------------------------------------------------------
@@ -126,29 +123,39 @@ class CircuitBreaker:
 # C1 · Per-tenant token bucket
 # --------------------------------------------------------------------------
 class TokenBucket:
-    """Requests-per-second limit for one tenant. The starter allows everything.
-    TODO: refill `rate_per_s` tokens per second up to `burst`; take one per
-    request; must be thread-safe (the gateway is multi-threaded)."""
-
     def __init__(self, rate_per_s: float, burst: int):
         self.rate_per_s = rate_per_s
-        self.burst = burst
+        self.burst = float(burst)
+        self.tokens = float(burst)
+        self.updated_at = time.monotonic()
         self.lock = threading.Lock()
 
     def allow(self) -> bool:
-        return True
+        with self.lock:
+            now = time.monotonic()
+            elapsed = max(0.0, now - self.updated_at)
+
+            self.tokens = min(
+                self.burst,
+                self.tokens + elapsed * self.rate_per_s,
+            )
+            self.updated_at = now
+
+            if self.tokens < 1.0:
+                return False
+
+            self.tokens -= 1.0
+            return True
 
 
 # --------------------------------------------------------------------------
 # C2 · Admission control / load shedding
 # --------------------------------------------------------------------------
-def should_shed(inflight: int, recent_p95_ttft_ms: float | None) -> bool:
-    """Called before a request is admitted. Return True to answer 503 now
-    (fast failure) instead of queueing a request that will miss the SLO anyway.
-    `inflight` = requests currently inside the gateway; `recent_p95_ttft_ms` =
-    p95 TTFT of the last ~50 completed requests (None until enough data).
-    TODO: shed on CONFIG["max_inflight"] and/or on latency."""
-    return False
+def should_shed(
+    inflight: int,
+    recent_p95_ttft_ms: float | None,
+) -> bool:
+    return inflight >= int(CONFIG["max_inflight"])
 
 
 def now() -> float:
